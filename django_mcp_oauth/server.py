@@ -36,6 +36,7 @@ def _bearer_token_generator(
     scope=None,
     expires_in=None,
     include_refresh_token=True,
+    request=None,
 ):
     """Full token dict generator for Authlib's AuthorizationServer."""
     # Clamp the requested scope to the client's registered allowed scope so no
@@ -102,13 +103,13 @@ class ClientRegistration(ClientRegistrationEndpoint):
         payload = (request.payload.data or {}) if request.payload else {}
         return payload.get("token_endpoint_auth_method") == "none"
 
-    def generate_client_secret(self, request):
+    def generate_client_secret(self, request, client_metadata=None):
         # RFC 7591 §3.2.1: public clients MUST NOT be issued a client_secret.
         if self._is_public_client_request(request):
             return ""
         return super().generate_client_secret(request)
 
-    def generate_client_info(self, request):
+    def generate_client_info(self, request, client_metadata=None):
         # Authlib always serialises client_secret / client_secret_expires_at into
         # the DCR response, even for a public client where the secret is "".
         # A present-but-empty client_secret makes strict OAuth clients (the MCP

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.2
+
+- Support Authlib 1.10 while keeping compatibility with Authlib 1.9.1+:
+  - `authorize_view` now resolves the consent grant via `get_consent_grant()` on
+    both `GET` and `POST` and passes `grant=` to `create_authorization_response()`,
+    which Authlib 1.10 made mandatory.
+  - `AuthorizationCodeGrant.save_authorization_code` reads `request.payload.redirect_uri`
+    instead of the removed `request.redirect_uri` attribute.
+  - `_bearer_token_generator` accepts `request=None` to clear Authlib 1.10's
+    `register_token_generator` deprecation warning.
+  - Note for adopters: Authlib 1.10 changes OAuth authorization redirects from
+    HTTP 302 to 303 (per RFC 9700 §4.12); tests asserting `302` on
+    `POST /oauth/authorize` should accept `303` (or `(302, 303)`).
+
 ## 0.1.1
 
 - Fix: a client that registered without `scope` (optional under RFC 7591, and

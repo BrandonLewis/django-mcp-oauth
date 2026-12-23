@@ -143,7 +143,7 @@ class DCRSecretHashingTests(TestCase):
                 "confirm": "yes",
             },
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertIn(resp.status_code, (302, 303))
         code = parse_qs(urlparse(resp["Location"]).query)["code"][0]
 
         # Token exchange using the plaintext secret

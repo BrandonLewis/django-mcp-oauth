@@ -27,7 +27,7 @@ class AuthorizationCodeGrant(_AuthorizationCodeGrant):
         return OAuth2AuthorizationCode.objects.create(
             code=code,
             client_id=request.client.client_id,
-            redirect_uri=request.redirect_uri or "",
+            redirect_uri=request.payload.redirect_uri or "",
             scope=request.scope or "",
             user=request.user,
             code_challenge=request.payload.data.get("code_challenge"),

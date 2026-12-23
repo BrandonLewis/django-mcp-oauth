@@ -68,7 +68,7 @@ class EndToEndFlowTests(TestCase):
                 "confirm": "yes",
             },
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertIn(resp.status_code, (302, 303))
         code = parse_qs(urlparse(resp["Location"]).query)["code"][0]
 
         # Token exchange (public client + PKCE verifier)
@@ -117,7 +117,7 @@ class EndToEndFlowTests(TestCase):
                 "confirm": "yes",
             },
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertIn(resp.status_code, (302, 303))
         code = parse_qs(urlparse(resp["Location"]).query)["code"][0]
 
         # Initial token exchange
@@ -178,7 +178,7 @@ class EndToEndFlowTests(TestCase):
                 "confirm": "yes",
             },
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertIn(resp.status_code, (302, 303))
         code = parse_qs(urlparse(resp["Location"]).query)["code"][0]
 
         resp = self.client.post(
@@ -309,6 +309,7 @@ class RegistrationWithoutScopeTests(TestCase):
         if auth_scope:
             data["scope"] = auth_scope
         resp = self.client.post("/oauth/authorize", data)
+        self.assertIn(resp.status_code, (302, 303))
         code = parse_qs(urlparse(resp["Location"]).query)["code"][0]
         resp = self.client.post(
             "/oauth/token",
