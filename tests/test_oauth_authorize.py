@@ -125,5 +125,31 @@ class AuthorizeTests(TestCase):
                 "confirm": "no",
             },
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertIn(resp.status_code, (302, 303))
         self.assertIn("error=access_denied", resp["Location"])
+
+    def test_consent_post_with_query_string_params_issues_code(self):
+        """Browser form POSTs keep OAuth params in the query string and send confirm in the body."""
+        os.environ.setdefault("AUTHLIB_INSECURE_TRANSPORT", "1")
+        self.client.force_login(self.user)
+        qs = (
+            f"client_id=cid&response_type=code&redirect_uri=http://localhost:8765/cb"
+            f"&code_challenge={_pkce_challenge()}&code_challenge_method=S256&scope=mcp"
+        )
+        resp = self.client.post(f"/oauth/authorize?{qs}", {"confirm": "yes"})
+        self.assertIn(resp.status_code, (302, 303))
+        self.assertIn("code=", resp["Location"])
+
+    def test_consent_post_invalid_request_returns_oauth_error(self):
+        os.environ.setdefault("AUTHLIB_INSECURE_TRANSPORT", "1")
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            "/oauth/authorize",
+            {
+                "client_id": "unknown-client",
+                "response_type": "code",
+                "confirm": "yes",
+            },
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("error", resp.json())

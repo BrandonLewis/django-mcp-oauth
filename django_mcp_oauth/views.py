@@ -61,11 +61,12 @@ def authorize_view(request):
             return redirect
         return HttpResponseForbidden("Access denied: account not provisioned.")
 
+    try:
+        grant = authorization.get_consent_grant(request=request, end_user=request.user)
+    except OAuth2Error as error:
+        return authorization.handle_error_response(request, error)
+
     if request.method == "GET":
-        try:
-            grant = authorization.get_consent_grant(request=request, end_user=request.user)
-        except OAuth2Error as error:
-            return authorization.handle_error_response(request, error)
         return render(
             request,
             conf.consent_template(),
@@ -75,7 +76,7 @@ def authorize_view(request):
     # POST = consent decision
     granted = request.POST.get("confirm") == "yes"
     grant_user = request.user if granted else None
-    return authorization.create_authorization_response(request=request, grant_user=grant_user)
+    return authorization.create_authorization_response(request=request, grant_user=grant_user, grant=grant)
 
 
 @csrf_exempt
