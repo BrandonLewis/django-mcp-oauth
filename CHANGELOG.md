@@ -8,8 +8,10 @@
     which Authlib 1.10 made mandatory.
   - `AuthorizationCodeGrant.save_authorization_code` reads `request.payload.redirect_uri`
     instead of the removed `request.redirect_uri` attribute.
-  - `_bearer_token_generator` accepts `request=None` to clear Authlib 1.10's
-    `register_token_generator` deprecation warning.
+  - `_bearer_token_generator` accepts `request=None` and
+    `ClientRegistration.generate_client_{secret,info}` accept and forward
+    `client_metadata=None` to clear Authlib 1.10 deprecation warnings while
+    preserving Authlib 1.10's `needs_client_secret()` behavior.
   - Note for adopters: Authlib 1.10 changes OAuth authorization redirects from
     HTTP 302 to 303 (per RFC 9700 §4.12); tests asserting `302` on
     `POST /oauth/authorize` should accept `303` (or `(302, 303)`).

@@ -107,6 +107,8 @@ class ClientRegistration(ClientRegistrationEndpoint):
         # RFC 7591 §3.2.1: public clients MUST NOT be issued a client_secret.
         if self._is_public_client_request(request):
             return ""
+        if client_metadata is not None:
+            return super().generate_client_secret(request, client_metadata)
         return super().generate_client_secret(request)
 
     def generate_client_info(self, request, client_metadata=None):
@@ -116,7 +118,10 @@ class ClientRegistration(ClientRegistrationEndpoint):
         # SDK among them) classify the client as confidential, select
         # client_secret_basic, and then fail. RFC 7591 §3.2.1 says the field
         # must be omitted entirely for public clients, so drop it.
-        info = super().generate_client_info(request)
+        if client_metadata is not None:
+            info = super().generate_client_info(request, client_metadata)
+        else:
+            info = super().generate_client_info(request)
         if self._is_public_client_request(request):
             info.pop("client_secret", None)
             info.pop("client_secret_expires_at", None)
@@ -125,7 +130,7 @@ class ClientRegistration(ClientRegistrationEndpoint):
     def save_client(self, client_info, client_metadata, request):
         # Ensure public clients never persist a secret (defence-in-depth).
         is_public = client_metadata.get("token_endpoint_auth_method") == "none"
-        raw_secret = "" if is_public else client_info.get("client_secret", "")
+        raw_secret = "" if is_public else (client_info.get("client_secret") or "")
         client = OAuth2Client(
             client_id=client_info["client_id"],
             # Store the hashed secret; the DCR response still returns the

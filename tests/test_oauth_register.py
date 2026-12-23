@@ -66,6 +66,31 @@ class DCRTests(TestCase):
         self.assertNotIn("client_secret", data)
         self.assertNotIn("client_secret_expires_at", data)
 
+    def test_private_key_jwt_client_gets_no_secret_on_authlib_1_10(self):
+        from django_mcp_oauth.server import ClientRegistration
+
+        if not hasattr(ClientRegistration, "needs_client_secret"):
+            self.skipTest("Authlib <1.10 does not implement needs_client_secret")
+        body = {
+            "client_name": "JWT Auth Client",
+            "redirect_uris": ["http://localhost:9001/cb"],
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "scope": "mcp",
+        }
+        resp = self.client.post(
+            "/oauth/register",
+            data=json.dumps(body),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 201)
+        data = resp.json()
+        self.assertNotIn("client_secret", data)
+        self.assertNotIn("client_secret_expires_at", data)
+        client = OAuth2Client.objects.get(client_id=data["client_id"])
+        self.assertEqual(client.client_secret, "")
+
 
 @override_settings(**SETTINGS)
 class DCRSecretHashingTests(TestCase):
