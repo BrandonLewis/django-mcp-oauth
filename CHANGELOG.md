@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.0
+
+Security fixes from a review of the client-credentials path. **Adopters
+upgrading from 0.1.x, conformed.ai among them, read the first two items.**
+
+- **Revocation is now checked when a token is presented** (behaviour
+  change). `user_from_bearer`, and so the DRF class, refuses an access token
+  whose row is revoked, or that has no row: one indexed query per request.
+  Revoking a token (`access_token_revoked_at`) used to leave it working until
+  `exp`. A product that mints tokens outside the server or purges token rows
+  can set `MCP_OAUTH_CHECK_REVOCATION = False` for 0.1.x behaviour.
+  `check_not_revoked(token)` is public for callers of `validate_bearer`.
+- **The token endpoint limits attempts** (behaviour change). Each
+  `POST /oauth/token` counts against the client_id it names
+  (`MCP_OAUTH_TOKEN_RATE_LIMIT`, default 30 a minute) and the client's
+  address (`MCP_OAUTH_TOKEN_IP_RATE_LIMIT`, default 60). Either full answers
+  429 with `Retry-After`. Behind a proxy, set `MCP_OAUTH_CLIENT_IP_HEADER`
+  (e.g. `"HTTP_X_REAL_IP"`), or every client shares the proxy's address.
+  `0` turns a limit off. Refused and failed attempts log a WARNING with the
+  client_id and address.
+- **Client secrets are hashed with Django's password hasher** (salted,
+  slow; PBKDF2 by default) instead of unsalted SHA-256. Existing `sha256$`
+  and plaintext rows still authenticate, and each is re-hashed on its next
+  successful check, so no data migration is needed. `hash_legacy_client_secrets`
+  (a dry run unless `--apply`) hashes plaintext rows nothing uses.
+- **A client secret's expiry is enforced** when `client_secret_expires_at` is
+  set. `create_service_client --expires-in-days N` sets one;
+  `rotate_service_client_secret --client-id ID` replaces a secret.
+- **`MCP_OAUTH_SERVICE_CLIENT_USER`**: a `callable(user) -> bool` deciding
+  who may be a service client's bound user, checked at every
+  client_credentials token and by `create_service_client`. Default: any
+  active user, as before. `create_service_client` now also refuses an
+  inactive user.
+- Client-credentials access tokens carry a `gty: "client_credentials"` claim.
+
 ## 0.1.2
 
 - Support Authlib 1.10 while keeping compatibility with Authlib 1.9.1+:

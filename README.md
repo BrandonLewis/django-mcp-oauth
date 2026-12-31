@@ -72,7 +72,21 @@ python manage.py create_service_client --user svc-bot --name "Nightly sync" --sc
 
 prints a `client_id` / `client_secret` pair once; the client authenticates to
 `/oauth/token` with `grant_type=client_credentials` and gets a token whose
-subject is the bound user.
+subject is the bound user, and which carries `gty: "client_credentials"`.
+
+A service token acts with all of its user's access, so
+`MCP_OAUTH_SERVICE_CLIENT_USER` (a `callable(user) -> bool`) lets a product
+refuse some users, staff accounts say, both here and at every token request.
+`--expires-in-days N` gives the secret an expiry, and
+`rotate_service_client_secret --client-id ID` replaces it.
+
+## Revocation and limits
+
+- A token is refused on its next request once its row is revoked
+  (`MCP_OAUTH_CHECK_REVOCATION`, on by default; one indexed query).
+- `/oauth/token` counts attempts per client_id and per client address and
+  answers 429 past the limit. Behind a proxy, name the header holding the
+  client's address in `MCP_OAUTH_CLIENT_IP_HEADER`.
 
 ## Adopting from an in-tree copy
 
