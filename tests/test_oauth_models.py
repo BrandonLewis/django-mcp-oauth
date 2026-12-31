@@ -5,19 +5,15 @@ from authlib.common.encoding import json_dumps
 import hashlib
 import time
 
-from django.contrib.auth.hashers import identify_hasher
 from django.test import override_settings
 
-from django_mcp_oauth.models import OAuth2Client, OAuth2Token, hash_client_secret
+from django_mcp_oauth.models import OAuth2Client, OAuth2Token, hash_client_secret, is_hashed_secret
 
 
 def _is_password_hash(value):
-    """A Django password hash: salted and slow, not the raw secret."""
-    try:
-        identify_hasher(value)
-    except ValueError:
-        return False
-    return True
+    """A salted PBKDF2 hash (the package's fixed secret hasher), not the raw
+    secret."""
+    return is_hashed_secret(value) and value.startswith("pbkdf2_sha256$")
 
 
 def _legacy_sha256(raw):
@@ -150,11 +146,17 @@ class HashClientSecretTests(TestCase):
         # The field is max_length=120.
         self.assertLessEqual(len(hash_client_secret("x" * 100)), 120)
 
-    @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.ScryptPasswordHasher"])
-    def test_a_hasher_too_long_for_the_field_falls_back_to_pbkdf2(self):
-        result = hash_client_secret("x" * 48)
-        self.assertLessEqual(len(result), 120)
-        self.assertTrue(result.startswith("pbkdf2_sha256$"))
+    def test_secrets_use_pbkdf2_whatever_the_password_hashers(self):
+        # Secrets aren't passwords: their hasher is fixed, so a product's
+        # PASSWORD_HASHERS can neither break them nor churn them.
+        for hashers in (
+            ["django.contrib.auth.hashers.ScryptPasswordHasher"],
+            ["django.contrib.auth.hashers.MD5PasswordHasher"],
+        ):
+            with self.subTest(hashers=hashers), override_settings(PASSWORD_HASHERS=hashers):
+                result = hash_client_secret("x" * 48)
+                self.assertTrue(result.startswith("pbkdf2_sha256$"))
+                self.assertLessEqual(len(result), 120)
 
 
 class CheckClientSecretDualVerifyTests(TestCase):
@@ -217,6 +219,40 @@ class CheckClientSecretDualVerifyTests(TestCase):
         client.refresh_from_db()
         self.assertTrue(_is_password_hash(client.client_secret))
         self.assertNotIn(raw, client.client_secret)
+
+    @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.ScryptPasswordHasher"])
+    def test_a_secret_round_trips_under_a_scrypt_only_hasher_list(self):
+        raw = "scrypt-only"
+        client = self._client("scrypt-only", hash_client_secret(raw))
+        self.assertTrue(client.check_client_secret(raw))
+        self.assertFalse(client.check_client_secret("wrong"))
+
+    @override_settings(
+        PASSWORD_HASHERS=[
+            "django.contrib.auth.hashers.ScryptPasswordHasher",
+            "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+        ]
+    )
+    def test_a_success_does_not_rehash_a_current_secret(self):
+        raw = "steady"
+        client = self._client("steady", hash_client_secret(raw))
+        stored = client.client_secret
+        self.assertTrue(client.check_client_secret(raw))
+        client.refresh_from_db()
+        self.assertEqual(client.client_secret, stored)
+
+    def test_an_upgrade_does_not_overwrite_a_rotation_made_meanwhile(self):
+        # The row was rotated while this request held the legacy value.
+        raw = "old-plain"
+        client = self._client("raced", raw)
+        OAuth2Client.objects.filter(pk=client.pk).update(client_secret=hash_client_secret("rotated"))
+        self.assertTrue(client.check_client_secret(raw))
+        fresh = OAuth2Client.objects.get(pk=client.pk)
+        self.assertTrue(fresh.check_client_secret("rotated"))
+
+    def test_a_non_ascii_secret_against_a_plaintext_row_is_refused(self):
+        client = self._client("plain-ascii", "ascii-only")
+        self.assertFalse(client.check_client_secret("caf\u00e9"))
 
     def test_a_failed_check_leaves_a_legacy_row_alone(self):
         stored = _legacy_sha256("right")
@@ -403,3 +439,26 @@ class SecretCommandTests(TestCase):
         self.assertTrue(plain.check_client_secret("legacy-plain-2"))
         self.assertEqual(sha.client_secret, _legacy_sha256("y"))
         self.assertEqual(public.client_secret, "")
+
+
+class HashCommandIdempotenceTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="idem", password="x")
+
+    @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.ScryptPasswordHasher"])
+    def test_the_command_never_hashes_a_hash(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        raw = "already-hashed"
+        client = OAuth2Client(user=self.user, client_id="hashed-row", client_secret=hash_client_secret(raw))
+        client.set_client_metadata({"scope": "mcp"})
+        client.save()
+        stored = client.client_secret
+        out = StringIO()
+        call_command("hash_legacy_client_secrets", "--apply", stdout=out)
+        client.refresh_from_db()
+        self.assertEqual(client.client_secret, stored)
+        self.assertIn("0 plaintext", out.getvalue())
+        self.assertTrue(client.check_client_secret(raw))

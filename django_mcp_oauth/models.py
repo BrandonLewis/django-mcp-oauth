@@ -3,12 +3,7 @@ import secrets
 import time
 
 from django.conf import settings
-from django.contrib.auth.hashers import (
-    PBKDF2PasswordHasher,
-    check_password,
-    identify_hasher,
-    make_password,
-)
+from django.contrib.auth.hashers import PBKDF2PasswordHasher
 from django.db import models
 
 from authlib.common.encoding import json_dumps, json_loads
@@ -25,39 +20,43 @@ def _now():
     return int(time.time())
 
 
-#: ``OAuth2Client.client_secret``'s max_length.
-_SECRET_FIELD_LENGTH = 120
 #: How 0.1.x stored a secret: unsalted SHA-256, still read (and re-hashed on
 #: the next successful check).
 _LEGACY_SHA256 = "sha256$"
 
 
-def hash_client_secret(raw: str) -> str:
-    """Return a salted, slow one-way hash of *raw* suitable for storage.
+class ClientSecretHasher(PBKDF2PasswordHasher):
+    """PBKDF2-SHA256 for client secrets, fixed whatever ``PASSWORD_HASHERS``
+    says: a secret is not a user's password, and a product's hasher list
+    must neither stop secrets verifying (a list without PBKDF2) nor re-hash
+    them on every success (a list led by another hasher). Its output fits
+    ``client_secret`` (max_length=120). ``MCP_OAUTH_SECRET_HASH_ITERATIONS``
+    sets the work factor (default: Django's PBKDF2 default); a row hashed at
+    another count still verifies and is re-hashed on its next success."""
 
-    Django's default password hasher (``PASSWORD_HASHERS``; PBKDF2 unless the
-    product chose otherwise). A hasher whose output is too long for the
-    ``client_secret`` field (scrypt's is) falls back to PBKDF2. Returns an
-    empty string when *raw* is empty (preserves public-client semantics where
-    ``client_secret`` is intentionally blank).
+    @property
+    def iterations(self):
+        from django_mcp_oauth import conf
+
+        return conf.secret_hash_iterations() or PBKDF2PasswordHasher.iterations
+
+
+def hash_client_secret(raw: str) -> str:
+    """Return a salted, slow one-way hash of *raw* suitable for storage
+    (:class:`ClientSecretHasher`). Returns an empty string when *raw* is
+    empty (preserves public-client semantics where ``client_secret`` is
+    intentionally blank).
     """
     if not raw:
         return ""
-    hashed = make_password(raw)
-    if len(hashed) > _SECRET_FIELD_LENGTH:
-        hashed = make_password(raw, hasher=PBKDF2PasswordHasher())
-    return hashed
+    hasher = ClientSecretHasher()
+    return hasher.encode(raw, hasher.salt())
 
 
 def is_hashed_secret(stored: str) -> bool:
-    """*stored* is a password hash (not a legacy SHA-256 or plaintext row)."""
-    if not stored or stored.startswith(_LEGACY_SHA256):
-        return False
-    try:
-        identify_hasher(stored)
-    except ValueError:
-        return False
-    return True
+    """*stored* is a :class:`ClientSecretHasher` hash (not a legacy SHA-256
+    or plaintext row)."""
+    return bool(stored) and stored.startswith(ClientSecretHasher.algorithm + "$")
 
 
 def _legacy_sha256(raw: str) -> str:
@@ -145,22 +144,32 @@ class OAuth2Client(models.Model, ClientMixin):
         if self.client_secret_expires_at and self.client_secret_expires_at < time.time():
             return False
         if is_hashed_secret(stored):
-            # check_password re-hashes on success when the hasher has changed.
-            return check_password(client_secret, stored, setter=self._store_secret)
+            hasher = ClientSecretHasher()
+            ok = hasher.verify(client_secret, stored)
+            if ok and hasher.must_update(stored):
+                # The work factor has changed since this row was hashed.
+                self._store_secret(client_secret, stored)
+            return ok
         if stored.startswith(_LEGACY_SHA256):
             ok = secrets.compare_digest(stored, _legacy_sha256(client_secret))
         else:
             # Legacy plaintext fallback for rows created before hashing.
-            ok = secrets.compare_digest(stored, client_secret)
+            # Compared as bytes: compare_digest refuses non-ASCII str.
+            ok = secrets.compare_digest(stored.encode(), client_secret.encode())
         if ok:
             # Upgrade the row now that the raw secret is in hand.
-            self._store_secret(client_secret)
+            self._store_secret(client_secret, stored)
         return ok
 
-    def _store_secret(self, raw):
-        self.client_secret = hash_client_secret(raw)
-        if self.pk:
-            self.save(update_fields=["client_secret"])
+    def _store_secret(self, raw, stored):
+        """Store *raw* hashed, unless the row no longer holds *stored* -- a
+        rotation that landed while this request was checking the old value
+        wins."""
+        new = hash_client_secret(raw)
+        if not self.pk:
+            self.client_secret = new
+        elif OAuth2Client.objects.filter(pk=self.pk, client_secret=stored).update(client_secret=new):
+            self.client_secret = new
 
     def check_endpoint_auth_method(self, method, endpoint):
         if endpoint == "token":
@@ -209,6 +218,9 @@ class OAuth2Token(models.Model, TokenMixin):
     issued_at = models.IntegerField(default=_now)
     access_token_revoked_at = models.IntegerField(default=0)
     refresh_token_revoked_at = models.IntegerField(default=0)
+    #: When this refresh token was spent by a rotation, as opposed to revoked:
+    #: the rotation grace (MCP_OAUTH_REFRESH_GRACE) covers only the former.
+    refresh_token_rotated_at = models.IntegerField(default=0)
     expires_in = models.IntegerField(default=0)
 
     def __str__(self):

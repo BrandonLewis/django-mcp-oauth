@@ -84,9 +84,12 @@ refuse some users, staff accounts say, both here and at every token request.
 
 - A token is refused on its next request once its row is revoked
   (`MCP_OAUTH_CHECK_REVOCATION`, on by default; one indexed query).
-- `/oauth/token` counts attempts per client_id and per client address and
-  answers 429 past the limit. Behind a proxy, name the header holding the
-  client's address in `MCP_OAUTH_CLIENT_IP_HEADER`.
+- `/oauth/token` counts every attempt per client address, and failed
+  client authentications per client_id, and answers 429 past either limit.
+  Behind a proxy, `MCP_OAUTH_CLIENT_IP_HEADER` must name the header holding
+  the client's address, or every client shares the proxy's.
+- A refresh token that was revoked, rather than rotated, gets no rotation
+  grace.
 
 ## Adopting from an in-tree copy
 

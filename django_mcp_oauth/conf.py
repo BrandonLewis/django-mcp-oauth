@@ -36,6 +36,8 @@ Optional (defaults below):
                                    address behind a proxy (e.g.
                                    ``HTTP_X_REAL_IP``); "" uses REMOTE_ADDR.
                                    Default ""
+    MCP_OAUTH_SECRET_HASH_ITERATIONS  PBKDF2 iterations for client secrets;
+                                   0 uses Django's PBKDF2 default. Default 0
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ DEFAULTS = {
     "MCP_OAUTH_TOKEN_IP_RATE_LIMIT": 60,
     "MCP_OAUTH_TOKEN_RATE_WINDOW": 60,
     "MCP_OAUTH_CLIENT_IP_HEADER": "",
+    "MCP_OAUTH_SECRET_HASH_ITERATIONS": 0,
 }
 
 
@@ -114,6 +117,10 @@ def token_rate_window() -> int:
 
 def client_ip_header() -> str:
     return get("MCP_OAUTH_CLIENT_IP_HEADER") or ""
+
+
+def secret_hash_iterations() -> int:
+    return int(get("MCP_OAUTH_SECRET_HASH_ITERATIONS") or 0)
 
 
 def default_authorize_user(user) -> bool:

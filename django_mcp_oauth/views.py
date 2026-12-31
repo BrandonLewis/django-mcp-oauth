@@ -97,25 +97,28 @@ def token_view(request):
     checked before any secret is hashed. Refused and failed attempts are
     logged at WARNING with the client_id named and the address, for
     alerting."""
+    # client_id is the caller's text, so it is logged repr'd.
     client_id = throttle.named_client_id(request)
     address = throttle.client_address(request)
-    window = conf.token_rate_window()
     if throttle.refuse(request):
-        logger.warning("OAuth token request rate limited: client_id=%s ip=%s", client_id, address)
+        logger.warning("OAuth token request rate limited: client_id=%r ip=%s", client_id, address)
         response = JsonResponse(
             {"error": "invalid_request", "error_description": "Too many token requests; retry later."},
             status=429,
         )
-        response["Retry-After"] = str(window)
+        response["Retry-After"] = str(throttle.retry_after())
         return response
     response = authorization.create_token_response(request)
     if response.status_code >= 400:
+        error = _error_code(response)
+        if error == "invalid_client":
+            throttle.record_failure(request)
         logger.warning(
-            "OAuth token request failed: client_id=%s ip=%s status=%s error=%s",
+            "OAuth token request failed: client_id=%r ip=%s status=%s error=%s",
             client_id,
             address,
             response.status_code,
-            _error_code(response),
+            error,
         )
     return response
 

@@ -66,7 +66,8 @@ class TokenThrottleTests(TestCase):
             self.assertEqual(self._post(secret="wrong").status_code, 401)
         response = self._post()
         self.assertEqual(response.status_code, 429)
-        self.assertEqual(response["Retry-After"], "60")
+        # The time left in the window, not the whole window.
+        self.assertTrue(1 <= int(response["Retry-After"]) <= 60, response["Retry-After"])
         self.assertNotIn("access_token", response.json())
 
     @override_settings(MCP_OAUTH_TOKEN_RATE_LIMIT=3, MCP_OAUTH_TOKEN_IP_RATE_LIMIT=0)
@@ -122,13 +123,40 @@ class TokenThrottleTests(TestCase):
     def test_a_failed_attempt_is_logged_with_its_client_and_address(self):
         with self.assertLogs("django_mcp_oauth.views", level=logging.WARNING) as logs:
             self._post(secret="wrong")
-        self.assertIn("client_id=svc-ci", logs.output[0])
+        # client_id is the caller's text: logged repr'd.
+        self.assertIn("client_id='svc-ci'", logs.output[0])
         self.assertIn("ip=203.0.113.5", logs.output[0])
         self.assertIn("invalid_client", logs.output[0])
 
     @override_settings(MCP_OAUTH_TOKEN_RATE_LIMIT=1, MCP_OAUTH_TOKEN_IP_RATE_LIMIT=0)
     def test_a_refused_attempt_is_logged(self):
-        self._post()
+        self._post(secret="wrong")
         with self.assertLogs("django_mcp_oauth.views", level=logging.WARNING) as logs:
             self._post()
         self.assertIn("rate limited", logs.output[0])
+
+    @override_settings(MCP_OAUTH_TOKEN_RATE_LIMIT=3, MCP_OAUTH_TOKEN_IP_RATE_LIMIT=0)
+    def test_successes_do_not_count_against_the_client(self):
+        # client_ids aren't secret: counting good requests would let anyone
+        # who knows one keep it at 429. Only failed attempts count.
+        for _ in range(5):
+            self.assertEqual(self._post().status_code, 200)
+
+    @override_settings(MCP_OAUTH_TOKEN_RATE_LIMIT=3, MCP_OAUTH_TOKEN_IP_RATE_LIMIT=0)
+    def test_a_lenient_basic_header_still_counts_against_its_client(self):
+        # Authlib drops characters outside the base64 alphabet, so
+        # "svc-ci:wrong" with a junk "*" still reaches the secret check; it
+        # must reach the client's bucket too.
+        encoded = b64encode(b"svc-ci:wrong").decode()
+        junk = "Basic " + encoded[:4] + "*" + encoded[4:]
+        for _ in range(3):
+            self.assertNotEqual(
+                self.client.post(
+                    "/oauth/token",
+                    {"grant_type": "client_credentials"},
+                    HTTP_AUTHORIZATION=junk,
+                    REMOTE_ADDR="203.0.113.5",
+                ).status_code,
+                200,
+            )
+        self.assertEqual(self._post().status_code, 429)

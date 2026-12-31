@@ -245,6 +245,37 @@ class EndToEndFlowTests(TestCase):
         resp = self._refresh(client_id, old_refresh)
         self.assertEqual(resp.status_code, 400)
 
+    def test_a_revoked_refresh_token_gets_no_grace(self):
+        """The grace covers a rotation race, not a revocation: a refresh
+        token an admin (or a credential sweep) just revoked is refused at
+        once, even inside the grace window."""
+        import time
+
+        from django_mcp_oauth.models import OAuth2Token
+
+        client_id, initial = self._obtain_token()
+        refresh = initial["refresh_token"]
+        OAuth2Token.objects.filter(refresh_token=refresh).update(refresh_token_revoked_at=int(time.time()))
+        resp = self._refresh(client_id, refresh)
+        self.assertEqual(resp.status_code, 400)
+        self.assertNotIn("access_token", resp.json())
+
+    def test_a_revoked_access_token_is_refused_end_to_end(self):
+        """A token that worked is refused on its next request once its row
+        is revoked (resource side, through the DRF class)."""
+        import time
+
+        from django_mcp_oauth.models import OAuth2Token
+
+        _, initial = self._obtain_token()
+        bearer = {"HTTP_AUTHORIZATION": "Bearer " + initial["access_token"]}
+        self.client.logout()
+        self.assertEqual(self.client.get("/protected", **bearer).status_code, 200)
+        OAuth2Token.objects.filter(access_token=initial["access_token"]).update(
+            access_token_revoked_at=int(time.time())
+        )
+        self.assertEqual(self.client.get("/protected", **bearer).status_code, 401)
+
     def test_grace_replay_does_not_extend_the_window(self):
         """Replaying within grace must not refresh the revocation timestamp —
         otherwise repeated replays keep a stolen token alive forever."""

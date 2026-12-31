@@ -623,3 +623,22 @@ class ServiceClientUserPolicyTests(TestCase):
         User.objects.create_user(username="gone", password="pw", is_active=False)
         with self.assertRaises(CommandError):
             call_command("create_service_client", "--user", "gone", "--name", "CI", stdout=StringIO())
+
+
+@override_settings(**SETTINGS)
+class ExpiredSecretTokenTests(TestCase):
+    def test_an_expired_secret_gets_no_token(self):
+        import time
+
+        user = User.objects.create_user(username="exp", password="pw")
+        client_obj, raw = _create_service_client(user)
+        client_obj.client_secret_expires_at = int(time.time()) - 1
+        client_obj.save()
+        resp = self.client.post(
+            "/oauth/token",
+            {"grant_type": "client_credentials", "scope": "mcp"},
+            HTTP_AUTHORIZATION=_basic_auth(client_obj.client_id, raw),
+        )
+        self.assertNotEqual(resp.status_code, 200)
+        self.assertEqual(resp.json().get("error"), "invalid_client")
+        self.assertNotIn("access_token", resp.json())
