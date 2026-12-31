@@ -69,13 +69,35 @@ def validate_bearer(token: str) -> ValidatedToken:
     )
 
 
+def check_not_revoked(token: str) -> None:
+    """Raise :class:`TokenError` unless *token* is one this server issued and
+    has not revoked.
+
+    A signed token is otherwise good until ``exp``; this makes revoking its
+    row (an admin action, a credential sweep) take effect on the next
+    request. One indexed lookup: ``access_token`` is unique. A token with no
+    row is refused too -- this server saves a row for every token it mints,
+    so a missing one was not minted here, or was purged.
+    :func:`validate_bearer` stays free of the database; a caller of it that
+    wants revocation calls this as well.
+    """
+    from django_mcp_oauth.models import OAuth2Token
+
+    revoked_at = (
+        OAuth2Token.objects.filter(access_token=token).values_list("access_token_revoked_at", flat=True).first()
+    )
+    if revoked_at is None or revoked_at:
+        raise TokenError("Token has been revoked.")
+
+
 def user_from_bearer(token: str):
     """Validate *token* and resolve it to the bound, active Django user.
 
     Returns ``(user, validated)``. Raises :class:`TokenError` for a bad token
     and for a subject that is missing, inactive or not a valid primary key —
     the same ``invalid_token`` answer for all three, so the response does not
-    reveal which accounts exist.
+    reveal which accounts exist. With ``MCP_OAUTH_CHECK_REVOCATION`` (the
+    default) a revoked token is refused as well (:func:`check_not_revoked`).
     """
     validated = validate_bearer(token)
     User = get_user_model()
@@ -85,4 +107,6 @@ def user_from_bearer(token: str):
         user = None
     if user is None or not user.is_active:
         raise TokenError("Token subject not found.")
+    if conf.check_revocation():
+        check_not_revoked(token)
     return user, validated

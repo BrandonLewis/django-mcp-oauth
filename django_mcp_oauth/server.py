@@ -26,6 +26,11 @@ def generate_access_token(client, grant_type, user, scope):
         "iat": now,
         "exp": now + conf.access_token_ttl(),
     }
+    if grant_type == "client_credentials":
+        # A service token says so, so a resource server can treat it apart
+        # (refuse it for a user who has since become staff, say) with no
+        # lookup.
+        claims["gty"] = "client_credentials"
     return keys.sign_jwt(claims)
 
 

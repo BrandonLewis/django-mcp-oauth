@@ -63,8 +63,12 @@ class RefreshTokenGrant(_RefreshTokenGrant):
         # refresh, and the losers replay the just-rotated token seconds
         # later. Accept the rotated token briefly so they aren't stranded
         # with a dead credential (invalid_grant -> 401 storms on the resource).
+        # Only a rotation: a token revoked (an admin action, a credential
+        # sweep) stamps refresh_token_revoked_at without refresh_token_rotated_at,
+        # and gets no grace.
         grace = conf.refresh_grace()
-        if grace and item.refresh_token_revoked_at and time.time() - item.refresh_token_revoked_at < grace:
+        revoked_at = item.refresh_token_revoked_at
+        if grace and revoked_at and item.refresh_token_rotated_at == revoked_at and time.time() - revoked_at < grace:
             return item
 
     def authenticate_user(self, credential):
@@ -74,7 +78,9 @@ class RefreshTokenGrant(_RefreshTokenGrant):
         # Keep the original revocation stamp on grace-window replays so the
         # grace runs from first rotation and cannot be extended forever.
         if not credential.refresh_token_revoked_at:
-            credential.refresh_token_revoked_at = int(time.time())
+            now = int(time.time())
+            credential.refresh_token_revoked_at = now
+            credential.refresh_token_rotated_at = now
             credential.save()
 
 
@@ -92,7 +98,8 @@ class ClientCredentialsGrant(_ClientCredentialsGrant):
       ``invalid_client``).
     * The client's ``grant_types`` list must include ``client_credentials``
       (the Authlib base class enforces this with ``unauthorized_client``).
-    * ``client.user`` must exist and be active; otherwise 401 ``invalid_client``.
+    * ``client.user`` must exist and pass ``MCP_OAUTH_SERVICE_CLIENT_USER``
+      (by default: be active); otherwise 401 ``invalid_client``.
     * No refresh token is ever issued.
     """
 
@@ -109,7 +116,7 @@ class ClientCredentialsGrant(_ClientCredentialsGrant):
         except ObjectDoesNotExist:
             bound_user = None
 
-        if bound_user is None or not bound_user.is_active:
+        if bound_user is None or not conf.service_client_user(bound_user):
             raise InvalidClientError("Service client has no active bound user.")
 
         # Clamp the requested scope to what this client is actually allowed.

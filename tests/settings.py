@@ -56,3 +56,11 @@ LOGIN_URL = "/accounts/login/"
 MCP_OAUTH_ISSUER = "http://testserver"
 MCP_RESOURCE_URL = "http://testserver/mcp"
 MCP_OAUTH_ACCESS_TOKEN_TTL = 900
+# The token endpoint's attempt limits are on by default; the suite runs with
+# them off, so its many token requests from one test client aren't counted.
+# tests/test_token_throttle.py turns them on per case.
+MCP_OAUTH_TOKEN_RATE_LIMIT = 0
+MCP_OAUTH_TOKEN_IP_RATE_LIMIT = 0
+# Client secrets are hashed with PBKDF2 whatever PASSWORD_HASHERS says; a low
+# work factor keeps the suite fast.
+MCP_OAUTH_SECRET_HASH_ITERATIONS = 1000

@@ -110,9 +110,11 @@ class CreateServiceClientCommandTests(TestCase):
         # Output must contain the client_id.
         client = OAuth2Client.objects.get(user=self.user)
         self.assertIn(client.client_id, output)
-        # The stored secret must be hashed (sha256$...), NOT the raw value.
+        # The stored secret must be hashed (a salted password hash), NOT the raw value.
+        from tests.test_oauth_models import _is_password_hash
+
         self.assertTrue(
-            client.client_secret.startswith("sha256$"),
+            _is_password_hash(client.client_secret),
             "stored client_secret must be hashed, not raw",
         )
         # The raw secret (printed to stdout) must NOT equal the stored hash.
@@ -554,3 +556,89 @@ class DanglingUserFKTests(TestCase):
         )
         body = resp.json()
         self.assertNotIn("access_token", body)
+
+
+# ---------------------------------------------------------------------------
+# 10. Service-client tokens say so (gty), and the product decides who may be
+#     a service client's bound user (MCP_OAUTH_SERVICE_CLIENT_USER)
+# ---------------------------------------------------------------------------
+
+
+def _not_staff(user):
+    return user.is_active and not (user.is_staff or user.is_superuser)
+
+
+def _claims(access_token):
+    import jwt as _jwt
+
+    return _jwt.decode(access_token, options={"verify_signature": False, "verify_aud": False})
+
+
+@override_settings(**SETTINGS)
+class ServiceClientUserPolicyTests(TestCase):
+    def _token_request(self, client_obj, raw_secret):
+        return self.client.post(
+            "/oauth/token",
+            {"grant_type": "client_credentials", "scope": "mcp"},
+            HTTP_AUTHORIZATION=_basic_auth(client_obj.client_id, raw_secret),
+        )
+
+    def test_a_client_credentials_token_carries_gty(self):
+        user = User.objects.create_user(username="gty", password="pw")
+        client_obj, raw = _create_service_client(user)
+        claims = _claims(self._token_request(client_obj, raw).json()["access_token"])
+        self.assertEqual(claims["gty"], "client_credentials")
+
+    def test_by_default_any_active_user_may_be_bound(self):
+        staff = User.objects.create_user(username="staff0", password="pw", is_staff=True)
+        client_obj, raw = _create_service_client(staff)
+        self.assertEqual(self._token_request(client_obj, raw).status_code, 200)
+
+    @override_settings(MCP_OAUTH_SERVICE_CLIENT_USER="tests.test_oauth_client_credentials._not_staff")
+    def test_the_grant_refuses_a_user_the_policy_rejects(self):
+        for flags in ({"is_staff": True}, {"is_superuser": True}):
+            with self.subTest(**flags):
+                user = User.objects.create_user(username=f"u{len(flags)}{list(flags)[0]}", password="pw", **flags)
+                client_obj, raw = _create_service_client(user)
+                resp = self._token_request(client_obj, raw)
+                # As for an inactive user: invalid_client, never a token.
+                self.assertNotEqual(resp.status_code, 200)
+                self.assertEqual(resp.json().get("error"), "invalid_client")
+                self.assertNotIn("access_token", resp.json())
+
+    @override_settings(MCP_OAUTH_SERVICE_CLIENT_USER="tests.test_oauth_client_credentials._not_staff")
+    def test_the_grant_issues_for_a_user_the_policy_accepts(self):
+        user = User.objects.create_user(username="plain", password="pw")
+        client_obj, raw = _create_service_client(user)
+        self.assertEqual(self._token_request(client_obj, raw).status_code, 200)
+
+    @override_settings(MCP_OAUTH_SERVICE_CLIENT_USER="tests.test_oauth_client_credentials._not_staff")
+    def test_the_command_refuses_a_user_the_policy_rejects(self):
+        User.objects.create_user(username="boss", password="pw", is_staff=True)
+        with self.assertRaises(CommandError):
+            call_command("create_service_client", "--user", "boss", "--name", "CI", stdout=StringIO())
+        self.assertFalse(OAuth2Client.objects.filter(user__username="boss").exists())
+
+    def test_the_command_refuses_an_inactive_user(self):
+        User.objects.create_user(username="gone", password="pw", is_active=False)
+        with self.assertRaises(CommandError):
+            call_command("create_service_client", "--user", "gone", "--name", "CI", stdout=StringIO())
+
+
+@override_settings(**SETTINGS)
+class ExpiredSecretTokenTests(TestCase):
+    def test_an_expired_secret_gets_no_token(self):
+        import time
+
+        user = User.objects.create_user(username="exp", password="pw")
+        client_obj, raw = _create_service_client(user)
+        client_obj.client_secret_expires_at = int(time.time()) - 1
+        client_obj.save()
+        resp = self.client.post(
+            "/oauth/token",
+            {"grant_type": "client_credentials", "scope": "mcp"},
+            HTTP_AUTHORIZATION=_basic_auth(client_obj.client_id, raw),
+        )
+        self.assertNotEqual(resp.status_code, 200)
+        self.assertEqual(resp.json().get("error"), "invalid_client")
+        self.assertNotIn("access_token", resp.json())
