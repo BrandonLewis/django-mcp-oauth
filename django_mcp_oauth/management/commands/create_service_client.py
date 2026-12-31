@@ -50,6 +50,12 @@ class Command(BaseCommand):
             default="",
             help="Space-separated list of allowed scopes (default: empty)",
         )
+        parser.add_argument(
+            "--expires-in-days",
+            type=int,
+            default=0,
+            help="Days until the secret stops working (default: never); rotate it with rotate_service_client_secret",
+        )
 
     def handle(self, *args, **options):
         username = options["user"]
@@ -75,7 +81,9 @@ class Command(BaseCommand):
             # the operator to copy into their secrets manager.
             client_secret=hash_client_secret(raw_secret),
             client_id_issued_at=int(time.time()),
-            client_secret_expires_at=0,  # never expires
+            client_secret_expires_at=(
+                int(time.time()) + options["expires_in_days"] * 86400 if options["expires_in_days"] > 0 else 0
+            ),
             user=user,
         )
         client.set_client_metadata(

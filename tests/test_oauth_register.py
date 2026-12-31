@@ -131,10 +131,13 @@ class DCRSecretHashingTests(TestCase):
         """The persisted model row must store only the hash, never plaintext."""
         data = self._register_confidential()
         client = OAuth2Client.objects.get(client_id=data["client_id"])
+        from tests.test_oauth_models import _is_password_hash
+
         self.assertTrue(
-            client.client_secret.startswith("sha256$"),
+            _is_password_hash(client.client_secret),
             "stored client_secret must be hashed after DCR",
         )
+        self.assertNotEqual(client.client_secret, data["client_secret"])
 
     def test_dcr_confidential_client_can_authenticate_with_plaintext(self):
         """After DCR, the client can authenticate at the token endpoint using

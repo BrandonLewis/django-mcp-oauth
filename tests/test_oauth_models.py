@@ -2,7 +2,28 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from authlib.common.encoding import json_dumps
+import hashlib
+import time
+
+from django.contrib.auth.hashers import identify_hasher
+from django.test import override_settings
+
 from django_mcp_oauth.models import OAuth2Client, OAuth2Token, hash_client_secret
+
+
+def _is_password_hash(value):
+    """A Django password hash: salted and slow, not the raw secret."""
+    try:
+        identify_hasher(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _legacy_sha256(raw):
+    """How 0.1.x stored a secret: unsalted SHA-256."""
+    return "sha256$" + hashlib.sha256(raw.encode()).hexdigest()
+
 
 User = get_user_model()
 
@@ -114,21 +135,26 @@ class OAuthModelsTests(TestCase):
 class HashClientSecretTests(TestCase):
     """Unit tests for hash_client_secret() helper."""
 
-    def test_hash_produces_sha256_prefix(self):
+    def test_hash_is_a_password_hash_not_sha256(self):
         result = hash_client_secret("s3cr3t")
-        self.assertTrue(result.startswith("sha256$"))
+        self.assertTrue(_is_password_hash(result))
+        self.assertFalse(result.startswith("sha256$"))
 
-    def test_hash_is_deterministic(self):
-        self.assertEqual(hash_client_secret("abc"), hash_client_secret("abc"))
+    def test_hash_is_salted(self):
+        self.assertNotEqual(hash_client_secret("abc"), hash_client_secret("abc"))
 
     def test_empty_raw_returns_empty(self):
         self.assertEqual(hash_client_secret(""), "")
 
     def test_hash_length_fits_field(self):
-        # "sha256$" (7) + 64-hex = 71 chars; field is max_length=120
-        result = hash_client_secret("x" * 100)
+        # The field is max_length=120.
+        self.assertLessEqual(len(hash_client_secret("x" * 100)), 120)
+
+    @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.ScryptPasswordHasher"])
+    def test_a_hasher_too_long_for_the_field_falls_back_to_pbkdf2(self):
+        result = hash_client_secret("x" * 48)
         self.assertLessEqual(len(result), 120)
-        self.assertEqual(len(result), 71)
+        self.assertTrue(result.startswith("pbkdf2_sha256$"))
 
 
 class CheckClientSecretDualVerifyTests(TestCase):
@@ -174,6 +200,45 @@ class CheckClientSecretDualVerifyTests(TestCase):
         client = self._client("public-2", hash_client_secret(""))
         self.assertFalse(client.check_client_secret(""))
 
+    # -- 0.2.0: legacy rows are re-hashed when they next authenticate --------
+
+    def test_a_legacy_sha256_row_authenticates_and_is_rehashed(self):
+        raw = "sha-secret"
+        client = self._client("legacy-sha", _legacy_sha256(raw))
+        self.assertTrue(client.check_client_secret(raw))
+        client.refresh_from_db()
+        self.assertTrue(_is_password_hash(client.client_secret))
+        self.assertTrue(client.check_client_secret(raw))
+
+    def test_a_legacy_plaintext_row_is_rehashed_on_success(self):
+        raw = "legacy-plain"
+        client = self._client("legacy-plain", raw)
+        self.assertTrue(client.check_client_secret(raw))
+        client.refresh_from_db()
+        self.assertTrue(_is_password_hash(client.client_secret))
+        self.assertNotIn(raw, client.client_secret)
+
+    def test_a_failed_check_leaves_a_legacy_row_alone(self):
+        stored = _legacy_sha256("right")
+        client = self._client("legacy-fail", stored)
+        self.assertFalse(client.check_client_secret("wrong"))
+        client.refresh_from_db()
+        self.assertEqual(client.client_secret, stored)
+
+    def test_an_expired_secret_is_refused(self):
+        raw = "expiring"
+        client = self._client("expired", hash_client_secret(raw))
+        client.client_secret_expires_at = int(time.time()) - 1
+        client.save()
+        self.assertFalse(client.check_client_secret(raw))
+
+    def test_a_secret_before_its_expiry_is_accepted(self):
+        raw = "not-yet"
+        client = self._client("not-yet", hash_client_secret(raw))
+        client.client_secret_expires_at = int(time.time()) + 3600
+        client.save()
+        self.assertTrue(client.check_client_secret(raw))
+
 
 class CreateServiceClientHashTests(TestCase):
     """create_service_client management command stores the hashed secret."""
@@ -199,7 +264,7 @@ class CreateServiceClientHashTests(TestCase):
         )
         client = OAuth2Client.objects.get(user=self.user)
         self.assertTrue(
-            client.client_secret.startswith("sha256$"),
+            _is_password_hash(client.client_secret),
             "stored secret must be hashed",
         )
 
@@ -255,3 +320,86 @@ class CreateServiceClientHashTests(TestCase):
                 printed_raw = line.split("client_secret:")[-1].strip()
                 self.assertNotEqual(client.client_secret, printed_raw)
                 break
+
+
+class SecretCommandTests(TestCase):
+    """The secret commands: expiry at creation, rotation, and hashing the
+    plaintext rows that predate hashing (dry run unless --apply)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="cmd_user", password="x")
+
+    def _row(self, client_id, stored):
+        client = OAuth2Client(user=self.user, client_id=client_id, client_secret=stored)
+        client.set_client_metadata({"scope": "mcp"})
+        client.save()
+        return client
+
+    def test_create_service_client_can_set_an_expiry(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        before = int(time.time())
+        call_command(
+            "create_service_client", "--user", "cmd_user", "--name", "CI", "--expires-in-days", "30", stdout=StringIO()
+        )
+        client = OAuth2Client.objects.get(user=self.user)
+        self.assertGreaterEqual(client.client_secret_expires_at, before + 30 * 86400)
+        self.assertLessEqual(client.client_secret_expires_at, int(time.time()) + 30 * 86400)
+
+    def test_rotate_replaces_the_secret_and_prints_it_once(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        client = self._row("rot-1", hash_client_secret("old"))
+        out = StringIO()
+        call_command("rotate_service_client_secret", "--client-id", "rot-1", "--expires-in-days", "7", stdout=out)
+        client.refresh_from_db()
+        printed = next(
+            line.split("client_secret:")[-1].strip() for line in out.getvalue().splitlines() if "client_secret:" in line
+        )
+        self.assertFalse(client.check_client_secret("old"))
+        self.assertTrue(client.check_client_secret(printed))
+        self.assertGreater(client.client_secret_expires_at, int(time.time()))
+
+    def test_rotate_refuses_an_unknown_client(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        with self.assertRaises(CommandError):
+            call_command("rotate_service_client_secret", "--client-id", "nope", stdout=StringIO())
+
+    def test_hash_legacy_secrets_is_a_dry_run_by_default(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        plain = self._row("plain-1", "legacy-plain")
+        self._row("sha-1", _legacy_sha256("x"))
+        out = StringIO()
+        call_command("hash_legacy_client_secrets", stdout=out)
+        plain.refresh_from_db()
+        self.assertEqual(plain.client_secret, "legacy-plain")
+        self.assertIn("1 plaintext", out.getvalue())
+        self.assertIn("1 sha256", out.getvalue())
+        self.assertNotIn("legacy-plain", out.getvalue())
+
+    def test_hash_legacy_secrets_apply_hashes_only_plaintext_rows(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        plain = self._row("plain-2", "legacy-plain-2")
+        sha = self._row("sha-2", _legacy_sha256("y"))
+        public = self._row("public-3", "")
+        call_command("hash_legacy_client_secrets", "--apply", stdout=StringIO())
+        for row in (plain, sha, public):
+            row.refresh_from_db()
+        self.assertTrue(_is_password_hash(plain.client_secret))
+        self.assertTrue(plain.check_client_secret("legacy-plain-2"))
+        self.assertEqual(sha.client_secret, _legacy_sha256("y"))
+        self.assertEqual(public.client_secret, "")

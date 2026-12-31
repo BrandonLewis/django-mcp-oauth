@@ -110,9 +110,11 @@ class CreateServiceClientCommandTests(TestCase):
         # Output must contain the client_id.
         client = OAuth2Client.objects.get(user=self.user)
         self.assertIn(client.client_id, output)
-        # The stored secret must be hashed (sha256$...), NOT the raw value.
+        # The stored secret must be hashed (a salted password hash), NOT the raw value.
+        from tests.test_oauth_models import _is_password_hash
+
         self.assertTrue(
-            client.client_secret.startswith("sha256$"),
+            _is_password_hash(client.client_secret),
             "stored client_secret must be hashed, not raw",
         )
         # The raw secret (printed to stdout) must NOT equal the stored hash.

@@ -3,6 +3,12 @@ import secrets
 import time
 
 from django.conf import settings
+from django.contrib.auth.hashers import (
+    PBKDF2PasswordHasher,
+    check_password,
+    identify_hasher,
+    make_password,
+)
 from django.db import models
 
 from authlib.common.encoding import json_dumps, json_loads
@@ -19,17 +25,43 @@ def _now():
     return int(time.time())
 
 
-def hash_client_secret(raw: str) -> str:
-    """Return a one-way hash of *raw* suitable for storage.
+#: ``OAuth2Client.client_secret``'s max_length.
+_SECRET_FIELD_LENGTH = 120
+#: How 0.1.x stored a secret: unsalted SHA-256, still read (and re-hashed on
+#: the next successful check).
+_LEGACY_SHA256 = "sha256$"
 
-    Returns an empty string when *raw* is empty (preserves public-client
-    semantics where ``client_secret`` is intentionally blank). The stored
-    format is ``"sha256$" + <64-hex-chars>`` (71 bytes), which fits the
-    ``client_secret`` field (max_length=120).
+
+def hash_client_secret(raw: str) -> str:
+    """Return a salted, slow one-way hash of *raw* suitable for storage.
+
+    Django's default password hasher (``PASSWORD_HASHERS``; PBKDF2 unless the
+    product chose otherwise). A hasher whose output is too long for the
+    ``client_secret`` field (scrypt's is) falls back to PBKDF2. Returns an
+    empty string when *raw* is empty (preserves public-client semantics where
+    ``client_secret`` is intentionally blank).
     """
     if not raw:
         return ""
-    return "sha256$" + hashlib.sha256(raw.encode()).hexdigest()
+    hashed = make_password(raw)
+    if len(hashed) > _SECRET_FIELD_LENGTH:
+        hashed = make_password(raw, hasher=PBKDF2PasswordHasher())
+    return hashed
+
+
+def is_hashed_secret(stored: str) -> bool:
+    """*stored* is a password hash (not a legacy SHA-256 or plaintext row)."""
+    if not stored or stored.startswith(_LEGACY_SHA256):
+        return False
+    try:
+        identify_hasher(stored)
+    except ValueError:
+        return False
+    return True
+
+
+def _legacy_sha256(raw: str) -> str:
+    return _LEGACY_SHA256 + hashlib.sha256(raw.encode()).hexdigest()
 
 
 class OAuth2Client(models.Model, ClientMixin):
@@ -110,10 +142,25 @@ class OAuth2Client(models.Model, ClientMixin):
         # Public clients have no secret; never authenticate a non-empty value.
         if not stored:
             return False
-        if stored.startswith("sha256$"):
-            return secrets.compare_digest(stored, hash_client_secret(client_secret))
-        # Legacy plaintext fallback for rows created before hashing.
-        return secrets.compare_digest(stored, client_secret)
+        if self.client_secret_expires_at and self.client_secret_expires_at < time.time():
+            return False
+        if is_hashed_secret(stored):
+            # check_password re-hashes on success when the hasher has changed.
+            return check_password(client_secret, stored, setter=self._store_secret)
+        if stored.startswith(_LEGACY_SHA256):
+            ok = secrets.compare_digest(stored, _legacy_sha256(client_secret))
+        else:
+            # Legacy plaintext fallback for rows created before hashing.
+            ok = secrets.compare_digest(stored, client_secret)
+        if ok:
+            # Upgrade the row now that the raw secret is in hand.
+            self._store_secret(client_secret)
+        return ok
+
+    def _store_secret(self, raw):
+        self.client_secret = hash_client_secret(raw)
+        if self.pk:
+            self.save(update_fields=["client_secret"])
 
     def check_endpoint_auth_method(self, method, endpoint):
         if endpoint == "token":
