@@ -20,6 +20,9 @@ Optional (defaults below):
                                  Default: any active account.
     MCP_OAUTH_CONSENT_TEMPLATE   template rendered on GET /oauth/authorize with
                                  ``grant``, ``client`` and ``scope`` in context
+    MCP_OAUTH_CHECK_REVOCATION   refuse a presented access token whose row is
+                                 revoked or missing (one indexed query per
+                                 request). Default: True
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ DEFAULTS = {
     "MCP_OAUTH_REFRESH_GRACE": 60,
     "MCP_OAUTH_AUTHORIZE_USER": "django_mcp_oauth.conf.default_authorize_user",
     "MCP_OAUTH_CONSENT_TEMPLATE": "mcp_oauth/consent.html",
+    "MCP_OAUTH_CHECK_REVOCATION": True,
 }
 
 
@@ -72,6 +76,10 @@ def refresh_grace() -> int:
 
 def consent_template() -> str:
     return get("MCP_OAUTH_CONSENT_TEMPLATE")
+
+
+def check_revocation() -> bool:
+    return bool(get("MCP_OAUTH_CHECK_REVOCATION"))
 
 
 def default_authorize_user(user) -> bool:
