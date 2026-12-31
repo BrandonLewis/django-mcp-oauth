@@ -1,15 +1,19 @@
+import json
+import logging
 from urllib.parse import urlencode
 
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponseForbidden, HttpResponseRedirect
+from django.http import HttpResponseForbidden, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from authlib.oauth2 import OAuth2Error
-from django_mcp_oauth import conf
+from django_mcp_oauth import conf, throttle
 from django_mcp_oauth.models import OAuth2Client
 from django_mcp_oauth.server import ClientRegistration, authorization
+
+logger = logging.getLogger(__name__)
 
 
 def _access_denied_redirect(request):
@@ -79,10 +83,41 @@ def authorize_view(request):
     return authorization.create_authorization_response(request=request, grant_user=grant_user, grant=grant)
 
 
+def _error_code(response) -> str:
+    try:
+        return str(json.loads(response.content).get("error", ""))
+    except (ValueError, AttributeError):
+        return ""
+
+
 @csrf_exempt
 @require_http_methods(["POST"])
 def token_view(request):
-    return authorization.create_token_response(request)
+    """The token endpoint, behind an attempt limit (:mod:`throttle`) that is
+    checked before any secret is hashed. Refused and failed attempts are
+    logged at WARNING with the client_id named and the address, for
+    alerting."""
+    client_id = throttle.named_client_id(request)
+    address = throttle.client_address(request)
+    window = conf.token_rate_window()
+    if throttle.refuse(request):
+        logger.warning("OAuth token request rate limited: client_id=%s ip=%s", client_id, address)
+        response = JsonResponse(
+            {"error": "invalid_request", "error_description": "Too many token requests; retry later."},
+            status=429,
+        )
+        response["Retry-After"] = str(window)
+        return response
+    response = authorization.create_token_response(request)
+    if response.status_code >= 400:
+        logger.warning(
+            "OAuth token request failed: client_id=%s ip=%s status=%s error=%s",
+            client_id,
+            address,
+            response.status_code,
+            _error_code(response),
+        )
+    return response
 
 
 @csrf_exempt

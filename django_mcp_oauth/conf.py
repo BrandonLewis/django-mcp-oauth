@@ -28,6 +28,14 @@ Optional (defaults below):
     MCP_OAUTH_CHECK_REVOCATION   refuse a presented access token whose row is
                                  revoked or missing (one indexed query per
                                  request). Default: True
+    MCP_OAUTH_TOKEN_RATE_LIMIT     POST /oauth/token requests per window per
+                                   client_id named; 0 turns it off. Default 30
+    MCP_OAUTH_TOKEN_IP_RATE_LIMIT  the same per client address. Default 60
+    MCP_OAUTH_TOKEN_RATE_WINDOW    the window, in seconds. Default 60
+    MCP_OAUTH_CLIENT_IP_HEADER     ``request.META`` key holding the client's
+                                   address behind a proxy (e.g.
+                                   ``HTTP_X_REAL_IP``); "" uses REMOTE_ADDR.
+                                   Default ""
 """
 
 from __future__ import annotations
@@ -46,6 +54,10 @@ DEFAULTS = {
     "MCP_OAUTH_CONSENT_TEMPLATE": "mcp_oauth/consent.html",
     "MCP_OAUTH_CHECK_REVOCATION": True,
     "MCP_OAUTH_SERVICE_CLIENT_USER": "django_mcp_oauth.conf.default_service_client_user",
+    "MCP_OAUTH_TOKEN_RATE_LIMIT": 30,
+    "MCP_OAUTH_TOKEN_IP_RATE_LIMIT": 60,
+    "MCP_OAUTH_TOKEN_RATE_WINDOW": 60,
+    "MCP_OAUTH_CLIENT_IP_HEADER": "",
 }
 
 
@@ -86,6 +98,22 @@ def consent_template() -> str:
 
 def check_revocation() -> bool:
     return bool(get("MCP_OAUTH_CHECK_REVOCATION"))
+
+
+def token_rate_limit() -> int:
+    return int(get("MCP_OAUTH_TOKEN_RATE_LIMIT"))
+
+
+def token_ip_rate_limit() -> int:
+    return int(get("MCP_OAUTH_TOKEN_IP_RATE_LIMIT"))
+
+
+def token_rate_window() -> int:
+    return max(1, int(get("MCP_OAUTH_TOKEN_RATE_WINDOW")))
+
+
+def client_ip_header() -> str:
+    return get("MCP_OAUTH_CLIENT_IP_HEADER") or ""
 
 
 def default_authorize_user(user) -> bool:
