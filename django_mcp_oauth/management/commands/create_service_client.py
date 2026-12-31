@@ -22,6 +22,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
+from django_mcp_oauth import conf
 from django_mcp_oauth.models import OAuth2Client, hash_client_secret
 
 User = get_user_model()
@@ -56,6 +57,12 @@ class Command(BaseCommand):
             user = User.objects.get(username=username)
         except User.DoesNotExist:
             raise CommandError(f"User '{username}' does not exist.")
+        # The token endpoint would refuse this user anyway; say so now rather
+        # than hand out a client that can never get a token.
+        if not user.is_active:
+            raise CommandError(f"User '{username}' is not active.")
+        if not conf.service_client_user(user):
+            raise CommandError(f"User '{username}' may not be a service client's user (MCP_OAUTH_SERVICE_CLIENT_USER).")
 
         # Generate client credentials using the same approach as Authlib DCR:
         # client_id is a URL-safe random token; client_secret is a longer one.

@@ -20,6 +20,11 @@ Optional (defaults below):
                                  Default: any active account.
     MCP_OAUTH_CONSENT_TEMPLATE   template rendered on GET /oauth/authorize with
                                  ``grant``, ``client`` and ``scope`` in context
+    MCP_OAUTH_SERVICE_CLIENT_USER  dotted path to ``callable(user) -> bool``:
+                                 may this user be a service client's bound
+                                 user? Checked at create_service_client and at
+                                 every client_credentials token. Default: any
+                                 active account.
     MCP_OAUTH_CHECK_REVOCATION   refuse a presented access token whose row is
                                  revoked or missing (one indexed query per
                                  request). Default: True
@@ -40,6 +45,7 @@ DEFAULTS = {
     "MCP_OAUTH_AUTHORIZE_USER": "django_mcp_oauth.conf.default_authorize_user",
     "MCP_OAUTH_CONSENT_TEMPLATE": "mcp_oauth/consent.html",
     "MCP_OAUTH_CHECK_REVOCATION": True,
+    "MCP_OAUTH_SERVICE_CLIENT_USER": "django_mcp_oauth.conf.default_service_client_user",
 }
 
 
@@ -87,8 +93,24 @@ def default_authorize_user(user) -> bool:
     return bool(user and user.is_authenticated and user.is_active)
 
 
-def authorize_user(user) -> bool:
-    """Run the product's gate (``MCP_OAUTH_AUTHORIZE_USER``) on *user*."""
-    target = get("MCP_OAUTH_AUTHORIZE_USER")
+def _gate(name: str, user) -> bool:
+    target = get(name)
     fn = import_string(target) if isinstance(target, str) else target
     return bool(fn(user))
+
+
+def authorize_user(user) -> bool:
+    """Run the product's gate (``MCP_OAUTH_AUTHORIZE_USER``) on *user*."""
+    return _gate("MCP_OAUTH_AUTHORIZE_USER", user)
+
+
+def default_service_client_user(user) -> bool:
+    """The default: any active account may be a service client's user."""
+    return bool(user and user.is_active)
+
+
+def service_client_user(user) -> bool:
+    """Run the product's rule (``MCP_OAUTH_SERVICE_CLIENT_USER``) on *user*.
+    A client_credentials token acts with all of its user's access, so a
+    product may refuse, say, staff accounts here."""
+    return _gate("MCP_OAUTH_SERVICE_CLIENT_USER", user)
